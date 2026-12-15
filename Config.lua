@@ -1,0 +1,333 @@
+local addonName, addon = ...
+if addon.disabled then return end
+
+-- Settings page. The same builder serves two hosts: this addon's own window (/lunanameplates,
+-- also under Settings > AddOns) and, when Luna's UI Tweaks is installed, a "Nameplates" tab in
+-- Luna's config window. Controls keep a refresh function so Reset Defaults can update them.
+
+local MINT = { .35, .9, .76 }
+local instances = 0
+
+local function BuildPage(panel, opts)
+    opts = opts or {}
+    instances = instances + 1
+    local id = instances
+    local Colors, Marks, Cast = addon.NameplateColors, addon.NameplateQuestMarks, addon.NameplateCastTarget
+    local db = LunaNameplatesDB
+    local refreshers = {}
+
+    local function Font(name) return addon.Font(name) end
+    local function Text(text, template, x, y, width)
+        local fs = panel:CreateFontString(nil, "ARTWORK", Font(template))
+        fs:SetPoint("TOPLEFT", x, y)
+        if width then fs:SetWidth(width); fs:SetJustifyH("LEFT") end
+        fs:SetText(text)
+        return fs
+    end
+    local function Header(text, y)
+        local header = Text(text, "NormalLarge", 16, y)
+        header:SetTextColor(unpack(MINT))
+        local line = panel:CreateTexture(nil, "ARTWORK")
+        line:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+        line:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
+        line:SetHeight(1)
+        line:SetColorTexture(.5, .5, .5, .5)
+    end
+    local function Note(text, y, x, width)
+        return Text(text, "HighlightSmall", x or 20, y, width or 540)
+    end
+    local function Check(text, x, y, get, set)
+        local check = CreateFrame("CheckButton", nil, panel, "ChatConfigCheckButtonTemplate")
+        check:SetPoint("TOPLEFT", x, y)
+        check.Text:SetText(text)
+        check:SetScript("OnClick", function(self) set(not not self:GetChecked()) end)
+        refreshers[#refreshers + 1] = function() check:SetChecked(get()) end
+        return check
+    end
+    local function ColorPicker(label, x, y, get, set)
+        local button = CreateFrame("Button", nil, panel)
+        button:SetSize(260, 24)
+        button:SetPoint("TOPLEFT", x, y)
+        button:RegisterForClicks("AnyUp")
+        local border = button:CreateTexture(nil, "BACKGROUND")
+        border:SetSize(24, 24)
+        border:SetPoint("LEFT")
+        border:SetColorTexture(1, 1, 1)
+        local swatch = button:CreateTexture(nil, "OVERLAY")
+        swatch:SetSize(20, 20)
+        swatch:SetPoint("LEFT", 2, 0)
+        local text = button:CreateFontString(nil, "OVERLAY", Font("Highlight"))
+        text:SetPoint("LEFT", border, "RIGHT", 10, 0)
+        text:SetText(label)
+        local function Show() swatch:SetColorTexture(get()) end
+        refreshers[#refreshers + 1] = Show
+        button:SetScript("OnClick", function()
+            local r, g, b = get()
+            local function Swatch()
+                local nr, ng, nb = ColorPickerFrame:GetColorRGB()
+                set(nr, ng, nb); Show()
+            end
+            local function Cancel(previous)
+                if previous then set(previous.r, previous.g, previous.b) else set(r, g, b) end
+                Show()
+            end
+            if ColorPickerFrame.SetupColorPickerAndShow then
+                ColorPickerFrame:SetupColorPickerAndShow({ swatchFunc = Swatch, cancelFunc = Cancel,
+                    r = r, g = g, b = b, hasOpacity = false })
+            else
+                ColorPickerFrame.func = Swatch
+                ColorPickerFrame.hasOpacity = false
+                ColorPickerFrame.cancelFunc = Cancel
+                ColorPickerFrame:SetColorRGB(r, g, b)
+                ColorPickerFrame:Show()
+            end
+        end)
+        return button
+    end
+
+    if not opts.hideTitle then Text("Nameplates", "NormalHuge", 16, -16) end
+
+    -- Reset Defaults: a second click within 3 seconds confirms (no popup dialogs).
+    local reset = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    reset:SetSize(120, 22)
+    reset:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -36, -6)
+    reset:SetText("Reset Defaults")
+    local armed
+    reset:SetScript("OnClick", function(self)
+        if armed then
+            armed = nil
+            self:SetText("Reset Defaults")
+            addon.ResetDefaults()
+            for _, refresh in ipairs(refreshers) do refresh() end
+            return
+        end
+        armed = true
+        self:SetText("Click to confirm")
+        C_Timer.After(3, function()
+            if armed then armed = nil; self:SetText("Reset Defaults") end
+        end)
+    end)
+
+    -- Threat colours ------------------------------------------------------------
+    Header("Threat Colours", -50)
+    Check("Colour Blizzard enemy nameplates by tank threat", 20, -75,
+        function() return db.enabled end,
+        function(value) db.enabled = value; Colors.Refresh() end)
+    local entries = {
+        { "idle", "Out of combat" },
+        { "idleNeutral", "Out of combat: neutral" },
+        { "noTank", "In combat: no tank has threat" },
+        { "selfThreat", "In combat: you have threat (not a tank)" },
+        { "otherTank", "In combat: another tank has threat" },
+        { "selfTank", "In combat: you have threat as a tank" },
+    }
+    for i, entry in ipairs(entries) do
+        local key = entry[1]
+        ColorPicker(entry[2], 20, -105 - (i - 1) * 24, function()
+            local c = db[key] or {}
+            return c.r or 1, c.g or 1, c.b or 1
+        end, function(r, g, b)
+            db[key] = { r = r, g = g, b = b }
+            Colors.Refresh()
+        end)
+    end
+
+    -- Casts at you (right column) -------------------------------------------------
+    local cast = db.castTarget
+    local function ApplyCast() Cast.UpdateSettings() end
+    local castHeading = Text("Casts targeting you", "Normal", 360, -80)
+    castHeading:SetTextColor(unpack(MINT))
+    Check("Outline enemies casting at you", 356, -100,
+        function() return cast.enabled end,
+        function(value) cast.enabled = value; ApplyCast() end)
+    ColorPicker("Outline colour", 362, -130, function()
+        local c = cast.color or { r = 1, g = 0.15, b = 0.15 }
+        return c.r, c.g, c.b
+    end, function(r, g, b)
+        cast.color = { r = r, g = g, b = b, a = 1 }
+        ApplyCast()
+    end)
+    Note("Only casts aimed at you (not area or ground casts). Shares the quest outline's box and overrides its colour while the cast lasts.", -162, 362, 260)
+
+    Note("Uses Blizzard's existing nameplates. Tank roles come from the group role assignment. If you pull threat "
+        .. "as DPS or healer (or solo as a non-tank), the not-a-tank colour applies. When threat information is "
+        .. "restricted or unavailable, Blizzard's normal colours are used.", -248)
+
+    -- Quest marks ---------------------------------------------------------------
+    local marks = db.questMarks
+    local function Apply() Marks.UpdateSettings() end
+    Header("Quest Marks", -295)
+    Note("A kill or loot icon and objective progress (e.g. 3/8) beside nameplates of units your active quests need. "
+        .. "Inside dungeons and raids quest details are hidden from addons, so only a yes/no mark is shown there.", -320)
+    Check("Show quest marks on nameplates", 20, -355,
+        function() return marks.enabled end,
+        function(value) marks.enabled = value; Apply() end)
+    Check("Show kill/loot icon", 20, -378,
+        function() return marks.icon ~= false end,
+        function(value) marks.icon = value; Apply() end)
+    Check("Show objective progress beside the icon", 20, -401,
+        function() return marks.progress end,
+        function(value) marks.progress = value; Apply() end)
+    Check("Outline quest mobs' health bars (bar colour still shows threat)", 20, -424,
+        function() return marks.border ~= false end,
+        function(value) marks.border = value; Apply() end)
+    ColorPicker("Quest outline colour", 20, -450, function()
+        local c = marks.borderColor or { r = 1, g = 0.82, b = 0 }
+        return c.r, c.g, c.b
+    end, function(r, g, b)
+        marks.borderColor = { r = r, g = g, b = b, a = 1 }
+        Apply()
+    end)
+    Check("Hide quest marks inside instances", 20, -478,
+        function() return marks.hideInInstances end,
+        function(value) marks.hideInInstances = value; Apply() end)
+
+    Text("Icon size:", "Normal", 20, -518)
+    local sliderName = "LunaNameplatesQuestMarkSize" .. id
+    local slider = CreateFrame("Slider", sliderName, panel, "OptionsSliderTemplate")
+    slider:SetPoint("TOPLEFT", 110, -518)
+    slider:SetWidth(180)
+    slider:SetMinMaxValues(12, 40)
+    slider:SetValueStep(1)
+    slider:SetObeyStepOnDrag(true)
+    _G[sliderName .. "Low"]:SetText("12")
+    _G[sliderName .. "High"]:SetText("40")
+    local function SizeText(value) _G[sliderName .. "Text"]:SetText(string.format("%d px", value)) end
+    slider:SetScript("OnValueChanged", function(_, value)
+        value = math.floor(value + 0.5)
+        marks.size = value
+        SizeText(value)
+        Apply()
+    end)
+    refreshers[#refreshers + 1] = function()
+        slider:SetValue(marks.size or 20)
+        SizeText(marks.size or 20)
+    end
+
+    Text("Position:", "Normal", 20, -560)
+    local positions = { { "RIGHT", "Right of health bar" }, { "LEFT", "Left of health bar" }, { "TOP", "Above health bar" } }
+    local dropdown = CreateFrame("Frame", "LunaNameplatesQuestMarkPosition" .. id, panel, "UIDropDownMenuTemplate")
+    dropdown:SetPoint("TOPLEFT", 90, -552)
+    UIDropDownMenu_SetWidth(dropdown, 180)
+    local function PositionText(value)
+        for _, option in ipairs(positions) do
+            if option[1] == value then return option[2] end
+        end
+        return positions[1][2]
+    end
+    UIDropDownMenu_Initialize(dropdown, function(_, level)
+        for _, option in ipairs(positions) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = option[2]
+            info.checked = (marks.anchor or "RIGHT") == option[1]
+            info.func = function()
+                marks.anchor = option[1]
+                UIDropDownMenu_SetText(dropdown, option[2])
+                Apply()
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
+    end)
+    refreshers[#refreshers + 1] = function() UIDropDownMenu_SetText(dropdown, PositionText(marks.anchor)) end
+
+    for _, refresh in ipairs(refreshers) do refresh() end
+    -- Show current values whenever the page is opened (Reset in another host changes them).
+    panel:HookScript("OnShow", function() for _, refresh in ipairs(refreshers) do refresh() end end)
+end
+addon.BuildPage = BuildPage
+
+-- Own window ---------------------------------------------------------------------
+local window
+local function Window()
+    if window then return window end
+    local WIDTH, HEIGHT = 640, 640
+    window = CreateFrame("Frame", "LunaNameplatesConfigWindow", UIParent, "BackdropTemplate")
+    window:SetSize(WIDTH, HEIGHT)
+    window:SetPoint("CENTER")
+    window:SetFrameStrata("DIALOG")
+    window:SetClampedToScreen(true)
+    window:SetMovable(true)
+    window:EnableMouse(true)
+    window:RegisterForDrag("LeftButton")
+    window:SetScript("OnDragStart", window.StartMoving)
+    window:SetScript("OnDragStop", window.StopMovingOrSizing)
+    window:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    window:SetBackdropColor(.055, .075, .095, 1)
+    window:SetBackdropBorderColor(.19, .25, .29, 1)
+    local function Fit()
+        local height = UIParent:GetHeight()
+        if height and height > 0 then window:SetScale(math.min(1, (height - 24) / HEIGHT)) end
+    end
+    window:HookScript("OnShow", Fit)
+    Fit()
+    local title = window:CreateFontString(nil, "OVERLAY", addon.Font("NormalLarge"))
+    title:SetPoint("TOPLEFT", 20, -17)
+    title:SetText("LUNA  /  NAMEPLATES")
+    title:SetTextColor(.45, .95, .8)
+    local close = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    close:SetSize(28, 24)
+    close:SetPoint("TOPRIGHT", -12, -10)
+    close:SetText("x")
+    close:SetScript("OnClick", function() window:Hide() end)
+    -- Escape closes it through our own key handler; adding the frame to UISpecialFrames would
+    -- make Blizzard's CloseAllWindows read an addon-written entry and taint that call chain.
+    window:EnableKeyboard(true)
+    window:SetPropagateKeyboardInput(true)
+    window:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then self:SetPropagateKeyboardInput(false); self:Hide()
+        else self:SetPropagateKeyboardInput(true) end
+    end)
+    window:HookScript("OnShow", function(self) self:SetPropagateKeyboardInput(true) end)
+    local content = CreateFrame("Frame", nil, window)
+    content:SetPoint("TOPLEFT", 12, -44)
+    content:SetPoint("BOTTOMRIGHT", -12, 12)
+    BuildPage(content, { hideTitle = true })
+    window:Hide()
+    return window
+end
+
+function addon.ToggleWindow()
+    local w = Window()
+    if w:IsShown() then w:Hide() else w:Show() end
+end
+
+SLASH_LUNANAMEPLATES1 = "/lunanameplates"
+SLASH_LUNANAMEPLATES2 = "/lnp"
+SlashCmdList["LUNANAMEPLATES"] = function(message)
+    local command = (message or ""):lower():match("^%s*(%S+)")
+    if command == "debug" then
+        if addon.NameplateQuestMarks and addon.NameplateQuestMarks.DebugTarget then addon.NameplateQuestMarks.DebugTarget() end
+    else
+        addon.ToggleWindow()
+    end
+end
+
+local login = CreateFrame("Frame")
+login:RegisterEvent("PLAYER_LOGIN")
+login:SetScript("OnEvent", function(self)
+    self:UnregisterAllEvents()
+    -- Settings > AddOns entry that opens our window.
+    if Settings and Settings.RegisterCanvasLayoutCategory then
+        local stub = CreateFrame("Frame")
+        stub:SetScript("OnShow", function(frame)
+            frame:Hide()
+            if HideUIPanel and SettingsPanel then HideUIPanel(SettingsPanel) end
+            addon.ToggleWindow()
+        end)
+        local category = Settings.RegisterCanvasLayoutCategory(stub, "Luna's Nameplates")
+        category.ID = addonName
+        Settings.RegisterAddOnCategory(category)
+    end
+end)
+
+-- A tab in Luna's config window, when Luna's UI Tweaks is installed.
+if _G.LunaUITweaksAPI and LunaUITweaksAPI.RegisterConfigPanel then
+    local ready = CreateFrame("Frame")
+    ready:RegisterEvent("ADDON_LOADED")
+    ready:SetScript("OnEvent", function(self, _, name)
+        if name ~= addonName then return end
+        self:UnregisterAllEvents()
+        LunaUITweaksAPI.RegisterConfigPanel("nameplateColors", "Nameplates",
+            "Interface\\Icons\\Ability_Warrior_DefensiveStance", function(panel) BuildPage(panel) end)
+    end)
+end

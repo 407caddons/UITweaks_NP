@@ -1,0 +1,20 @@
+## Interface: 16001
+## Title: |cff00ff96Luna's UI Tweaks|r - Nameplates
+## Notes: Tank-threat colours, quest marks and "casting at you" outlines for Blizzard's enemy nameplates. Works on its own or inside Luna's UI Tweaks. WoW Forever build.
+## Author: 407c
+## Version: 0.9
+## X-Curse-Project-ID: 1876262
+## SavedVariables: LunaNameplatesDB
+## OptionalDeps: LunaUITweaks
+## IconTexture: Interface\AddOns\LunaUITweaks\Icon.tga
+
+## Category: User Interface
+
+utils\Secret.lua
+Client.lua
+EventBus.lua
+Core.lua
+NameplateColors.lua
+NameplateQuestMarks.lua
+NameplateCastTarget.lua
+Config.lua

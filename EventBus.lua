@@ -1,0 +1,94 @@
+local _, addon = ...
+-- Small event dispatcher with the same calls as Luna's EventBus, so the nameplate modules run
+-- unchanged. Callbacks get (event, ...). The listener lists are copied on change, so a callback
+-- may register or unregister (even itself) while an event is being delivered.
+local Bus = {}
+addon.EventBus = Bus
+
+local listeners = {} -- [event] = array of callbacks
+local frame = CreateFrame("Frame")
+frame:SetScript("OnEvent", function(_, event, ...)
+    local list = listeners[event]
+    if not list then return end
+    for i = 1, #list do list[i](event, ...) end
+end)
+
+local function Without(list, callback)
+    local out = {}
+    for _, fn in ipairs(list) do if fn ~= callback then out[#out + 1] = fn end end
+    return out
+end
+
+-- moduleName is accepted for compatibility (Luna uses it for its profiler) and ignored.
+function Bus.Register(event, callback)
+    local list = listeners[event]
+    if list then
+        for _, fn in ipairs(list) do if fn == callback then return end end
+    else
+        frame:RegisterEvent(event)
+        list = {}
+    end
+    local out = {}
+    for i, fn in ipairs(list) do out[i] = fn end
+    out[#out + 1] = callback
+    listeners[event] = out
+end
+
+-- Unit events: one frame per event and unit, so only the listed units are delivered.
+local unitEvents = {} -- ["EVENT\0unit"] = {frame = f, list = {callbacks}, event = event, unit = unit}
+
+function Bus.RegisterUnitEvent(event, units, callback)
+    for _, unit in ipairs(type(units) == "table" and units or { units }) do
+        local key = event .. "\0" .. unit
+        local entry = unitEvents[key]
+        if not entry then
+            entry = { list = {}, event = event, unit = unit, frame = CreateFrame("Frame") }
+            entry.frame:RegisterUnitEvent(event, unit)
+            entry.frame:SetScript("OnEvent", function(_, name, ...)
+                local list = entry.list
+                for i = 1, #list do list[i](name, ...) end
+            end)
+            unitEvents[key] = entry
+        end
+        local found = false
+        for _, fn in ipairs(entry.list) do if fn == callback then found = true end end
+        if not found then
+            local out = {}
+            for i, fn in ipairs(entry.list) do out[i] = fn end
+            out[#out + 1] = callback
+            entry.list = out
+        end
+    end
+end
+
+-- units == nil removes the callback from every unit of that event.
+function Bus.UnregisterUnitEvent(event, units, callback)
+    local wanted
+    if units ~= nil then
+        wanted = {}
+        for _, unit in ipairs(type(units) == "table" and units or { units }) do wanted[unit] = true end
+    end
+    for key, entry in pairs(unitEvents) do
+        if entry.event == event and (not wanted or wanted[entry.unit]) then
+            entry.list = Without(entry.list, callback)
+            if #entry.list == 0 then
+                entry.frame:UnregisterAllEvents()
+                unitEvents[key] = nil
+            end
+        end
+    end
+end
+
+-- Also removes the callback's unit-filtered registrations, like Luna's.
+function Bus.Unregister(event, callback)
+    Bus.UnregisterUnitEvent(event, nil, callback)
+    local list = listeners[event]
+    if not list then return end
+    list = Without(list, callback)
+    if #list == 0 then
+        listeners[event] = nil
+        frame:UnregisterEvent(event)
+    else
+        listeners[event] = list
+    end
+end

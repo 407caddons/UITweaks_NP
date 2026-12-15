@@ -40,7 +40,7 @@ function CreateFrame(_, _, parent)
     if parent then parent.children[#parent.children + 1] = f end
     return f
 end
-function CreateColor(r, g, b, a) return { r, g, b, a } end
+function CreateColor(r, g, b, a) return { r = r, g = g, b = b, a = a } end
 function GetTime() return 0 end
 
 local plates = {}
@@ -94,7 +94,7 @@ local function TargetChanged() Fire("PLAYER_TARGET_CHANGED"); reapply.onOnUpdate
 local function GlowOf(p) for _, c in ipairs(p.children) do if c.art then return c end end end
 local function Near(a, b) return math.abs(a - b) < 1e-6 end
 local PURPLE, RED = { 0.8, 0.3, 1 }, { 1, 0.15, 0.15 }
-local function Is(vc, c) return type(vc) == "table" and Near(vc[1], c[1]) and Near(vc[2], c[2]) and Near(vc[3], c[3]) end
+local function Is(vc, c) return type(vc) == "table" and Near(vc.r or vc[1], c[1]) and Near(vc.g or vc[2], c[2]) and Near(vc.b or vc[3], c[3]) end
 local function Plain(sel) return sel.desat ~= true and (sel.vc == nil or Is(sel.vc, { 1, 1, 1 })) end
 
 -- Quest mob, not targeted: Luna's purple copy of Blizzard's art.

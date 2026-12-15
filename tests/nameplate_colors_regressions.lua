@@ -19,7 +19,7 @@ function CreateFrame()
 end
 local function Pump()
     for _, f in ipairs(frames) do
-        if f.shown and f.onUpdate then f.onUpdate(f, 0) end
+        if f.shown and f.onUpdate then f.onUpdate(f, 1) end
     end
 end
 local secret = {}

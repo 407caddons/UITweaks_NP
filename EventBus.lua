@@ -25,7 +25,9 @@ function Bus.Register(event, callback)
     if list then
         for _, fn in ipairs(list) do if fn == callback then return end end
     else
-        frame:RegisterEvent(event)
+        -- An event this client does not know (e.g. a 12.0-only one on Forever) raises
+        -- an error; skip it so the registrations after it still happen.
+        if not pcall(frame.RegisterEvent, frame, event) then return end
         list = {}
     end
     local out = {}
@@ -42,16 +44,20 @@ function Bus.RegisterUnitEvent(event, units, callback)
         local key = event .. "\0" .. unit
         local entry = unitEvents[key]
         if not entry then
-            entry = { list = {}, event = event, unit = unit, frame = CreateFrame("Frame") }
-            entry.frame:RegisterUnitEvent(event, unit)
-            entry.frame:SetScript("OnEvent", function(_, name, ...)
-                local list = entry.list
-                for i = 1, #list do list[i](name, ...) end
-            end)
-            unitEvents[key] = entry
+            local f = CreateFrame("Frame")
+            if pcall(f.RegisterUnitEvent, f, event, unit) then
+                entry = { list = {}, event = event, unit = unit, frame = f }
+                f:SetScript("OnEvent", function(_, name, ...)
+                    local list = entry.list
+                    for i = 1, #list do list[i](name, ...) end
+                end)
+                unitEvents[key] = entry
+            end
         end
-        local found = false
-        for _, fn in ipairs(entry.list) do if fn == callback then found = true end end
+        local found = not entry
+        if entry then
+            for _, fn in ipairs(entry.list) do if fn == callback then found = true end end
+        end
         if not found then
             local out = {}
             for i, fn in ipairs(entry.list) do out[i] = fn end

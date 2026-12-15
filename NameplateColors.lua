@@ -17,10 +17,14 @@ local function HasThreat(unit, enemy)
     return type(status) == "number" and status >= 2
 end
 
--- Returns holding (true/false), uncertain (true when role or threat is unreadable).
-local function CheckTank(token, enemy)
-    local role = UnitGroupRolesAssigned(token)
-    if token == "player" and (not Public(role) or role == nil or role == "NONE") then
+-- The player's role (assigned, else inferred from the spec) is the same for every
+-- plate, so it is read once and again only after a roster, role, spec or combat event.
+local playerRole, playerRoleDirty = nil, true
+local function PlayerRole()
+    if not playerRoleDirty then return playerRole end
+    playerRoleDirty = false
+    local role = UnitGroupRolesAssigned("player")
+    if not Public(role) or role == nil or role == "NONE" then
         -- Only infer our own role. Other group members retain assigned roles.
         -- Forever's talent trees do not expose Retail specialisations.
         if not (addon.Client and addon.Client.isForever) then
@@ -38,6 +42,14 @@ local function CheckTank(token, enemy)
             end
         end
     end
+    playerRole = role
+    return role
+end
+
+-- Returns holding (true/false), uncertain (true when role or threat is unreadable).
+local function CheckTank(token, enemy)
+    local role
+    if token == "player" then role = PlayerRole() else role = UnitGroupRolesAssigned(token) end
     if not Public(role) then return false, true end
     if role ~= "TANK" then return false, false end
     local holding = HasThreat(token, enemy)
@@ -50,10 +62,12 @@ end
 -- Members with a readable non-tank role can never change the result, so they
 -- are skipped. Rebuilt on roster, role and spec changes.
 local candidates = {}
+local candidateUnsure = {} -- [i] = true when that member's role cannot be read
 local candidatesDirty = true
 local function RebuildCandidates()
     candidatesDirty = false
     wipe(candidates)
+    wipe(candidateUnsure)
     local prefix, count = "party", GetNumSubgroupMembers()
     if IsInRaid() then prefix, count = "raid", GetNumGroupMembers() end
     for i = 1, count do
@@ -61,9 +75,13 @@ local function RebuildCandidates()
         local isSelf = UnitIsUnit(token, "player")
         if not Public(isSelf) then
             candidates[#candidates + 1] = token
+            candidateUnsure[#candidates] = true
         elseif not isSelf then
             local role = UnitGroupRolesAssigned(token)
-            if not Public(role) or role == "TANK" then
+            if not Public(role) then
+                candidates[#candidates + 1] = token
+                candidateUnsure[#candidates] = true
+            elseif role == "TANK" then
                 candidates[#candidates + 1] = token
             end
         end
@@ -93,15 +111,14 @@ function Colors.State(unit)
     -- You (not a tank) have pulled threat: takes priority over "no tank".
     if not uncertain and HasThreat("player", unit) then return "selfThreat" end
     if candidatesDirty then RebuildCandidates() end
+    -- Roles were read when the list was built; only threat is read here.
     for i = 1, #candidates do
-        local token = candidates[i]
-        local isSelf = UnitIsUnit(token, "player")
-        if not Public(isSelf) then
+        if candidateUnsure[i] then
             uncertain = true
-        elseif not isSelf then
-            local held, unsure = CheckTank(token, unit)
+        else
+            local held = HasThreat(candidates[i], unit)
             if held then return "otherTank" end
-            if unsure then uncertain = true end
+            if held == nil then uncertain = true end
         end
     end
     -- Unknown threat must not be advertised as "no tank".
@@ -131,11 +148,17 @@ local function Apply(frame, unit)
     local key = db and db.enabled and Colors.State(unit)
     local color = key and (db[key] or (key == "tapped" and TAPPED_COLOR))
     if color then
-        frame.healthBar:SetStatusBarColor(color.r, color.g, color.b)
+        -- Same colour as already on the bar: nothing to set (Blizzard's hook clears
+        -- native.cr when it recolours the bar itself).
+        local r, g, b = color.r, color.g, color.b
+        if native.applied and native.cr == r and native.cg == g and native.cb == b then return end
+        frame.healthBar:SetStatusBarColor(r, g, b)
         native.applied = true
+        native.cr, native.cg, native.cb = r, g, b
     elseif native.applied then
         frame.healthBar:SetStatusBarColor(native.r, native.g, native.b)
         native.applied = false
+        native.cr = nil
     end
 end
 
@@ -158,6 +181,13 @@ local function AfterNativeColor(frame)
     Apply(frame, unit)
 end
 
+-- Blizzard just coloured this bar itself, so what we applied is gone.
+local function OnNativeColor(frame)
+    local native = nativeColors[frame]
+    if native then native.cr = nil end
+    return AfterNativeColor(frame)
+end
+
 function Colors.Refresh()
     if not Enabled() then
         -- Restore once on disable; subsequent events and native hooks do no
@@ -169,11 +199,12 @@ function Colors.Refresh()
         end
         wipe(nativeColors)
         candidatesDirty=true
+        playerRoleDirty=true
         return
     end
     if not C_NamePlate or not C_NamePlate.GetNamePlates then return end
     if not hooked and type(CompactUnitFrame_UpdateHealthColor) == "function" then
-        hooksecurefunc("CompactUnitFrame_UpdateHealthColor", AfterNativeColor)
+        hooksecurefunc("CompactUnitFrame_UpdateHealthColor", OnNativeColor)
         hooked = true
     end
     if not hooked then return end
@@ -191,15 +222,25 @@ function Colors.Refresh()
     -- Native events supply fresh colours through the post-hook above.
 end
 
--- Full refreshes are coalesced to at most one per frame; threat events can
+-- Full refreshes are coalesced to at most one per REFRESH_DELAY; threat events can
 -- fire many times per frame in group content.
+local REFRESH_DELAY = 0.1
 local refreshFrame = CreateFrame("Frame")
 refreshFrame:Hide()
-refreshFrame:SetScript("OnUpdate", function(self)
+refreshFrame:SetScript("OnUpdate", function(self, elapsed)
+    self.wait = (self.wait or 0) - (elapsed or 0)
+    if self.wait > 0 then return end
+    self.pending = false
     self:Hide()
     Colors.Refresh()
 end)
-local function QueueRefresh() if Enabled() then refreshFrame:Show() end end
+local function QueueRefresh()
+    if Enabled() and not refreshFrame.pending then
+        refreshFrame.pending = true
+        refreshFrame.wait = REFRESH_DELAY
+        refreshFrame:Show()
+    end
+end
 
 -- Recolour only the plate showing this unit (unit events about an enemy).
 local function RefreshUnit(unit)
@@ -217,6 +258,7 @@ end
 
 local function OnGroupChanged()
     candidatesDirty = true
+    playerRoleDirty = true
     QueueRefresh()
 end
 
@@ -240,7 +282,14 @@ end
 addon.EventBus.Register("NAME_PLATE_UNIT_REMOVED", function(_, unit)
     if not Enabled() or not Public(unit) then return end
     for frame, native in pairs(nativeColors) do
-        if native.unit == unit then nativeColors[frame] = nil end
+        if native.unit == unit then
+            -- Blizzard skips SetStatusBarColor when its cached colour is unchanged, so
+            -- put the native colour back or the next unit on this pooled frame keeps ours.
+            if native.applied and frame.healthBar and not frame:IsForbidden() then
+                frame.healthBar:SetStatusBarColor(native.r, native.g, native.b)
+            end
+            nativeColors[frame] = nil
+        end
     end
 end, "NameplateColors")
 addon.EventBus.Register("ADDON_LOADED", function(_, name)

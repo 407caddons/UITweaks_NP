@@ -55,12 +55,12 @@ end
 
 -- True while the unit has a cast or channel in progress. The spell name may be
 -- secret in combat; a secret name still means a cast exists (nil is public).
+local function HasCast(info, unit)
+    local ok, name = pcall(info, unit)
+    return ok and (not Public(name) or name ~= nil)
+end
 local function IsCasting(unit)
-    for _, info in ipairs({ UnitCastingInfo, UnitChannelInfo }) do
-        local ok, name = pcall(info, unit)
-        if ok and (not Public(name) or name ~= nil) then return true end
-    end
-    return false
+    return HasCast(UnitCastingInfo, unit) or HasCast(UnitChannelInfo, unit)
 end
 Cast.IsCasting = IsCasting
 
@@ -88,15 +88,23 @@ end
 local function Place(outline, plate)
     local db = DB()
     local thickness = tonumber(db.thickness) or 3
+    local c = db.color or {}
+    local cr, cg, cb = c.r or 1, c.g or 0.15, c.b or 0.15
+    local bar = BarOf(plate)
+    -- Layout only changes with the settings or the bar it is anchored to.
+    if outline.placed and outline.bar == bar and outline.thickness == thickness
+        and outline.cr == cr and outline.cg == cg and outline.cb == cb then
+        return
+    end
+    outline.placed, outline.bar, outline.thickness = true, bar, thickness
+    outline.cr, outline.cg, outline.cb = cr, cg, cb
     local top, bottom, left, right = unpack(outline.lines)
     for _, line in ipairs(outline.lines) do line:ClearAllPoints() end
     top:SetPoint("TOPLEFT"); top:SetPoint("TOPRIGHT"); top:SetHeight(thickness)
     bottom:SetPoint("BOTTOMLEFT"); bottom:SetPoint("BOTTOMRIGHT"); bottom:SetHeight(thickness)
     left:SetPoint("TOPLEFT"); left:SetPoint("BOTTOMLEFT"); left:SetWidth(thickness)
     right:SetPoint("TOPRIGHT"); right:SetPoint("BOTTOMRIGHT"); right:SetWidth(thickness)
-    local c = db.color or {}
-    for _, line in ipairs(outline.lines) do line:SetColorTexture(c.r or 1, c.g or 0.15, c.b or 0.15, 1) end
-    local bar = BarOf(plate)
+    for _, line in ipairs(outline.lines) do line:SetColorTexture(cr, cg, cb, 1) end
     local out = OUTSET + thickness - 1
     outline:ClearAllPoints()
     -- Anchoring to Blizzard's bar only reads it; fall back to the plate if refused.

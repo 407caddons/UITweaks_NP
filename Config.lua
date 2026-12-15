@@ -15,6 +15,13 @@ local function BuildPage(panel, opts)
     local Colors, Marks, Cast = addon.NameplateColors, addon.NameplateQuestMarks, addon.NameplateCastTarget
     local db = LunaNameplatesDB
     local refreshers = {}
+    -- Reset Defaults replaces the sub-tables, so they are looked up on every access.
+    local function Section(name)
+        return setmetatable({}, {
+            __index = function(_, key) return db[name][key] end,
+            __newindex = function(_, key, value) db[name][key] = value end,
+        })
+    end
 
     local function Font(name) return addon.Font(name) end
     local function Text(text, template, x, y, width)
@@ -133,7 +140,7 @@ local function BuildPage(panel, opts)
     end
 
     -- Casts at you (right column) -------------------------------------------------
-    local cast = db.castTarget
+    local cast = Section("castTarget")
     local function ApplyCast() Cast.UpdateSettings() end
     local castHeading = Text("Casts targeting you", "Normal", 360, -80)
     castHeading:SetTextColor(unpack(MINT))
@@ -154,7 +161,7 @@ local function BuildPage(panel, opts)
         .. "restricted or unavailable, Blizzard's normal colours are used.", -248)
 
     -- Quest marks ---------------------------------------------------------------
-    local marks = db.questMarks
+    local marks = Section("questMarks")
     local function Apply() Marks.UpdateSettings() end
     Header("Quest Marks", -295)
     Note("A kill or loot icon and objective progress (e.g. 3/8) beside nameplates of units your active quests need. "
@@ -204,31 +211,25 @@ local function BuildPage(panel, opts)
         SizeText(marks.size or 20)
     end
 
+    -- Position: three check buttons used as a radio group. (Blizzard's dropdown menu
+    -- template is a well-known taint source, so none is used.)
     Text("Position:", "Normal", 20, -560)
     local positions = { { "RIGHT", "Right of health bar" }, { "LEFT", "Left of health bar" }, { "TOP", "Above health bar" } }
-    local dropdown = CreateFrame("Frame", "LunaNameplatesQuestMarkPosition" .. id, panel, "UIDropDownMenuTemplate")
-    dropdown:SetPoint("TOPLEFT", 90, -552)
-    UIDropDownMenu_SetWidth(dropdown, 180)
-    local function PositionText(value)
-        for _, option in ipairs(positions) do
-            if option[1] == value then return option[2] end
-        end
-        return positions[1][2]
+    local radios = {}
+    local function ShowPosition()
+        local current = marks.anchor or "RIGHT"
+        for _, radio in ipairs(radios) do radio.check:SetChecked(radio.value == current) end
     end
-    UIDropDownMenu_Initialize(dropdown, function(_, level)
-        for _, option in ipairs(positions) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = option[2]
-            info.checked = (marks.anchor or "RIGHT") == option[1]
-            info.func = function()
-                marks.anchor = option[1]
-                UIDropDownMenu_SetText(dropdown, option[2])
-                Apply()
-            end
-            UIDropDownMenu_AddButton(info, level)
-        end
-    end)
-    refreshers[#refreshers + 1] = function() UIDropDownMenu_SetText(dropdown, PositionText(marks.anchor)) end
+    for i, option in ipairs(positions) do
+        local check = Check(option[2], 90 + (i - 1) * 170, -554, function() return false end, function()
+            marks.anchor = option[1]
+            ShowPosition()
+            Apply()
+        end)
+        check.Text:SetWidth(130)
+        radios[i] = { check = check, value = option[1] }
+    end
+    refreshers[#refreshers + 1] = ShowPosition
 
     for _, refresh in ipairs(refreshers) do refresh() end
     -- Show current values whenever the page is opened (Reset in another host changes them).
@@ -273,9 +274,15 @@ local function Window()
     -- make Blizzard's CloseAllWindows read an addon-written entry and taint that call chain.
     window:EnableKeyboard(true)
     window:SetPropagateKeyboardInput(true)
+    -- Propagation is already on; only Escape changes it, and that is blocked in combat.
     window:SetScript("OnKeyDown", function(self, key)
-        if key == "ESCAPE" then self:SetPropagateKeyboardInput(false); self:Hide()
-        else self:SetPropagateKeyboardInput(true) end
+        if key ~= "ESCAPE" then return end
+        if InCombatLockdown() then
+            self:Hide()
+        else
+            self:SetPropagateKeyboardInput(false)
+            self:Hide()
+        end
     end)
     window:HookScript("OnShow", function(self) self:SetPropagateKeyboardInput(true) end)
     local content = CreateFrame("Frame", nil, window)
@@ -308,12 +315,16 @@ login:SetScript("OnEvent", function(self)
     self:UnregisterAllEvents()
     -- Settings > AddOns entry that opens our window.
     if Settings and Settings.RegisterCanvasLayoutCategory then
+        -- A button that opens our window; Blizzard's settings panel is not touched.
         local stub = CreateFrame("Frame")
-        stub:SetScript("OnShow", function(frame)
-            frame:Hide()
-            if HideUIPanel and SettingsPanel then HideUIPanel(SettingsPanel) end
-            addon.ToggleWindow()
-        end)
+        local label = stub:CreateFontString(nil, "ARTWORK", addon.Font("Normal"))
+        label:SetPoint("TOPLEFT", 16, -16)
+        label:SetText("Luna's Nameplates has its own settings window.")
+        local open = CreateFrame("Button", nil, stub, "UIPanelButtonTemplate")
+        open:SetSize(180, 24)
+        open:SetPoint("TOPLEFT", 16, -44)
+        open:SetText("Open settings (/lnp)")
+        open:SetScript("OnClick", function() addon.ToggleWindow() end)
         local category = Settings.RegisterCanvasLayoutCategory(stub, "Luna's Nameplates")
         category.ID = addonName
         Settings.RegisterAddOnCategory(category)

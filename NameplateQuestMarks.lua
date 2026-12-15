@@ -3,8 +3,10 @@
 -- an unfinished objective of an active quest. Retail and Forever.
 --
 -- Taint safety:
---   * Blizzard nameplate frames are only read (to anchor), never modified. The
---     marker is an addon-owned, unprotected child frame of a non-forbidden plate.
+--   * Blizzard nameplate frames are only read (to anchor) and, for the selection
+--     border of your target, tinted with SetDesaturated/SetVertexColor and then put
+--     back to the state recorded before tinting (see Untint). The marker is an
+--     addon-owned, unprotected child frame of a non-forbidden plate.
 --   * Tooltip quest lines are secret inside instances. Every value is checked
 --     with Secret.IsPublic before it is compared or used, and the read is wrapped
 --     in pcall as a backstop. When the lines cannot be read, the yes/no
@@ -314,23 +316,34 @@ end
 -- only passed to Set*FromBoolean.
 -- ============================================================
 local glows = {} -- [plate] = glow frame (plates are pooled, never destroyed)
+-- These return one reused table each (read straight away by the caller), so a
+-- glow redraw does not allocate.
+local castRGB, questRGB = { 1, 0.15, 0.15 }, { 1, 0.82, 0 }
 local function CastColor()
     local db = LunaNameplatesDB
     local c = db and db.castTarget and db.castTarget.color or {}
-    return { c.r or 1, c.g or 0.15, c.b or 0.15 }
+    castRGB[1], castRGB[2], castRGB[3] = c.r or 1, c.g or 0.15, c.b or 0.15
+    return castRGB
 end
 local function QuestColor()
     local c = (DB() or {}).borderColor or {}
-    return { c.r or 1, c.g or 0.82, c.b or 0 }
+    questRGB[1], questRGB[2], questRGB[3] = c.r or 1, c.g or 0.82, c.b or 0
+    return questRGB
 end
 local WHITE = { 1, 1, 1 }
 -- Colours tex for the cast state: on (red) / off. hideWhenOff: Luna's own art
 -- with nothing else to show is hidden while not cast at you (alpha only).
+local onColor, offColor
 local function Paint(tex, cast, on, off, hideWhenOff)
     local useOn
     if cast ~= nil and not Public(cast) then
         if tex.SetVertexColorFromBoolean and CreateColor then
-            tex:SetVertexColorFromBoolean(cast, CreateColor(on[1], on[2], on[3], 1), CreateColor(off[1], off[2], off[3], 1))
+            -- Colour objects are reused: the call reads them immediately.
+            onColor = onColor or CreateColor(0, 0, 0, 1)
+            offColor = offColor or CreateColor(0, 0, 0, 1)
+            onColor.r, onColor.g, onColor.b = on[1], on[2], on[3]
+            offColor.r, offColor.g, offColor.b = off[1], off[2], off[3]
+            tex:SetVertexColorFromBoolean(cast, onColor, offColor)
             if hideWhenOff ~= nil then
                 if hideWhenOff then tex:SetAlphaFromBoolean(cast, 1, 0) else tex:SetAlpha(1) end
             end
@@ -344,9 +357,26 @@ local function Paint(tex, cast, on, off, hideWhenOff)
     tex:SetVertexColor(c[1], c[2], c[3], 1)
     if hideWhenOff ~= nil then tex:SetAlpha((useOn or not hideWhenOff) and 1 or 0) end
 end
+-- Blizzard's own desaturation and vertex colour, recorded before the first tint
+-- (weak table: nothing is written onto Blizzard's frames).
+local origTint = setmetatable({}, { __mode = "k" })
+local function RememberTint(tex)
+    if origTint[tex] then return end
+    local saved = { desat = false, r = 1, g = 1, b = 1, a = 1 }
+    local okD, desat = pcall(tex.IsDesaturated, tex)
+    if okD and Public(desat) and type(desat) == "boolean" then saved.desat = desat end
+    local okC, r, g, b, a = pcall(tex.GetVertexColor, tex)
+    if okC and Public(r) and Public(g) and Public(b) and Public(a)
+        and type(r) == "number" and type(g) == "number" and type(b) == "number" then
+        saved.r, saved.g, saved.b, saved.a = r, g, b, type(a) == "number" and a or 1
+    end
+    origTint[tex] = saved
+end
 local function Untint(sel)
-    pcall(sel.SetDesaturated, sel, false)
-    pcall(sel.SetVertexColor, sel, 1, 1, 1, 1)
+    local saved = origTint[sel] or { desat = false, r = 1, g = 1, b = 1, a = 1 }
+    origTint[sel] = nil
+    pcall(sel.SetDesaturated, sel, saved.desat)
+    pcall(sel.SetVertexColor, sel, saved.r, saved.g, saved.b, saved.a)
 end
 
 -- The level badge's own selection border (Forever/modern plates), tinted with
@@ -359,6 +389,12 @@ local function BadgeSelection(plate)
     if not ok or not Public(forbidden) or forbidden then return end
     local sel = badge.selectedBorder
     if type(sel) == "table" and sel.SetVertexColor then return sel end
+end
+
+local function TintSelection(tex, cast, quest)
+    RememberTint(tex)
+    pcall(tex.SetDesaturated, tex, quest and true or false)
+    pcall(Paint, tex, cast, CastColor(), quest and QuestColor() or WHITE, nil)
 end
 
 local RenderGlow
@@ -409,10 +445,8 @@ RenderGlow = function(plate)
     if target then
         -- Quest: desaturated so the quest colour shows true. Cast only: Blizzard's
         -- yellow kept, and a red vertex colour over yellow art reads red.
-        for _, tex in ipairs({ sel, badgeSel }) do
-            pcall(tex.SetDesaturated, tex, quest and true or false)
-            pcall(Paint, tex, cast, CastColor(), quest and QuestColor() or WHITE, nil)
-        end
+        TintSelection(sel, cast, quest)
+        if badgeSel then TintSelection(badgeSel, cast, quest) end
         g.tinted, g.tintedBadge = sel, badgeSel
     end
     local art = g.art
@@ -488,9 +522,18 @@ local function Update(unit)
         return
     end
 
+    local ok, readable, atlas, progress = pcall(ReadObjective, unit)
+    if ok and readable and not atlas then
+        -- Readable and not a quest unit (most plates): no marker needed.
+        local existing = markers[plate]
+        if existing then
+            existing:SetAlpha(1)
+            HideMarker(existing)
+        end
+        return
+    end
     local marker = GetMarker(plate)
     Place(marker, plate, db, unit)
-    local ok, readable, atlas, progress = pcall(ReadObjective, unit)
     if ok and readable then
         marker:SetAlpha(1)
         if atlas then
@@ -543,14 +586,25 @@ local function UpdateAll()
     end
 end
 
--- Quest log updates arrive in bursts; refresh all plates once per frame.
+-- Quest log updates arrive in bursts spread over many frames; every event inside
+-- the delay joins one refresh of all plates (a tooltip scan per plate).
+local REFRESH_DELAY = 0.3
 local refreshFrame = CreateFrame("Frame")
 refreshFrame:Hide()
-refreshFrame:SetScript("OnUpdate", function(self)
+refreshFrame:SetScript("OnUpdate", function(self, elapsed)
+    self.wait = (self.wait or 0) - (elapsed or 0)
+    if self.wait > 0 then return end
+    self.pending = false
     self:Hide()
     UpdateAll()
 end)
-local function QueueRefresh() refreshFrame:Show() end
+local function QueueRefresh()
+    if not refreshFrame.pending then
+        refreshFrame.pending = true
+        refreshFrame.wait = REFRESH_DELAY
+        refreshFrame:Show()
+    end
+end
 
 -- Target changes only swap which plate shows Luna's glow vs Blizzard's tinted
 -- border (and re-tint, should Blizzard reset it): no tooltip rescan. Done a

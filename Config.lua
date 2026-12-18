@@ -186,7 +186,7 @@ local function BuildPage(panel, opts)
     local soundRows = {
         { "cast", "Cast at you", "Plays when an enemy starts a cast aimed at you. Needs the game to report the target; some content hides it." },
         { "kick", "Kickable cast", "Plays when your target starts a cast you can interrupt." },
-        { "threat", "Threat change", "Plays when you pull threat as a non-tank, or lose it as a tank." },
+        { "threat", "Threat change", "Plays when you pull threat off a tank (as a non-tank), or lose it to a non-tank (as a tank)." },
     }
     for i, row in ipairs(soundRows) do
         local event, y = row[1], -228 - (i - 1) * 24

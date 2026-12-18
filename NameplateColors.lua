@@ -146,12 +146,13 @@ local function Apply(frame, unit)
     if not native or native.unit ~= unit then return end
     local db = LunaNameplatesDB
     local key = db and db.enabled and Colors.State(unit)
-    -- Threat alert: you pulled threat as a non-tank, or lost it as a tank. A plate's first
-    -- state is not compared (zoning in must stay quiet).
+    -- Threat alert, two cases: as a non-tank you pulled threat off a tank (otherTank ->
+    -- selfThreat), or as a tank you lost it to a non-tank (selfTank -> noTank). A plate's
+    -- first state is not compared (zoning in must stay quiet).
     local previous = native.key
     native.key = key or nil
-    if previous and key and previous ~= key and addon.Sound
-        and (key == "selfThreat" or (previous == "selfTank" and (key == "noTank" or key == "otherTank"))) then
+    if addon.Sound and ((previous == "otherTank" and key == "selfThreat")
+        or (previous == "selfTank" and key == "noTank")) then
         addon.Sound.Play("threat")
     end
     local color = key and (db[key] or (key == "tapped" and TAPPED_COLOR))

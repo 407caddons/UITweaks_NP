@@ -38,7 +38,7 @@ C_NamePlate = { GetNamePlateForUnit = function(u) return plates[u] end,
     GetNamePlates = function() return { plates.nameplate1, plates.nameplate2, plates.nameplate3 } end }
 LunaNameplatesDB = { castTarget = { enabled = true, color = { r = 1, g = 0, b = 0 }, thickness = 3 } }
 local handlers = {}
-local addon = { EventBus = {
+local addon = { EventBus = { Call = function(fn, ...) fn(...); return true end,
     Register = function(e, cb) handlers[e] = cb end,
     Unregister = function(e) handlers[e] = nil end } }
 assert(loadfile("utils/Secret.lua"))("t", addon)

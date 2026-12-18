@@ -22,6 +22,7 @@ addon.NameplateCastTarget = Cast
 local Public = addon.Secret.IsPublic
 
 local OUTSET = 4 -- quest outline covers 1px outside the bar; ours starts 2px further out
+local owned = {}
 local outlines = {} -- [plate] = frame (plates are pooled, never destroyed)
 
 local function DB()
@@ -124,7 +125,38 @@ local function Glow(unit, targeted)
     return Marks and Marks.SetCastTarget and Marks.SetCastTarget(unit, targeted) or false
 end
 
+-- Which alerts already played for the unit's current cast ([unit] = {cast=, kick=}).
+local played = {}
+-- Units currently casting at the player: the Inc sound plays for the first one only.
+local atYou = {}
+local function OthersAtYou(unit)
+    for other in pairs(atYou) do
+        if other ~= unit then return true end
+    end
+end
+
+local function Play(event)
+    local Sound = addon.Sound
+    if Sound then Sound.Play(event) end
+end
+
+-- True when the unit's cast or channel can be interrupted and the game says so openly
+-- (in some content the flag is secret; then no kick sound plays).
+local function Interruptible(info, index, unit)
+    local result = { pcall(info, unit) }
+    if not result[1] then return false end
+    local flag = result[index + 1]
+    return Public(flag) and flag == false
+end
+local function Kickable(unit)
+    local ok, isTarget = pcall(UnitIsUnit, unit, "target")
+    if not ok or not Public(isTarget) or not isTarget then return false end
+    -- UnitCastingInfo returns notInterruptible 8th, UnitChannelInfo 7th.
+    return Interruptible(UnitCastingInfo, 8, unit) or Interruptible(UnitChannelInfo, 7, unit)
+end
+
 local function Hide(unit)
+    played[unit], atYou[unit] = nil, nil
     local plate = PlateFor(unit)
     if plate and outlines[plate] then outlines[plate]:Hide() end
     Glow(unit, nil)
@@ -149,6 +181,18 @@ local function Update(unit)
         Hide(unit)
         return
     end
+    local flags = played[unit]
+    if not flags then flags = {}; played[unit] = flags end
+    local isAtYou = Public(targeted) and targeted == true
+    local kick = not flags.kick and Kickable(unit)
+    if kick then flags.kick = true end
+    if isAtYou and not flags.cast then
+        flags.cast = true
+        -- Kick replaces Inc for the same cast; Inc is for the first caster only.
+        if not kick and not OthersAtYou(unit) then Play("cast") end
+    end
+    atYou[unit] = isAtYou or nil
+    if kick then Play("kick") end
     if Glow(unit, targeted) then
         if outlines[plate] then outlines[plate]:Hide() end
         return
@@ -175,8 +219,29 @@ local STOP = { "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_CHANNEL_STOP", "UNIT_SPELL
 local function Valid(event)
     return not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(event)
 end
-local function OnStart(_, unit) Update(unit) end
-local function OnStop(_, unit) Hide(unit) end
+local function OnStart(event, unit)
+    if event == "NAME_PLATE_UNIT_ADDED" then
+        local plate = PlateFor(unit)
+        if plate then
+            for token, previous in pairs(owned) do
+                if previous == plate then owned[token] = nil end
+            end
+            if outlines[plate] then outlines[plate]:Hide() end
+            owned[unit] = plate
+        end
+    end
+    Update(unit)
+end
+local function OnStop(event, unit)
+    if event == "NAME_PLATE_UNIT_REMOVED" and Public(unit) then
+        local plate = owned[unit]
+        owned[unit] = nil
+        if plate and outlines[plate] then outlines[plate]:Hide() end
+        local Marks = addon.NameplateQuestMarks
+        if Marks and Marks.ClearPlate then Marks.ClearPlate(plate) end
+    end
+    Hide(unit)
+end
 
 -- Spell-cast events fire for every unit token; nameplate tokens are filtered in
 -- PlateFor (the same events also fire under each enemy's nameplate token).
@@ -203,7 +268,7 @@ function Cast.UpdateSettings()
     if Marks and Marks.ClearCastTargets then Marks.ClearCastTargets() end
     if Enabled() then
         -- By unit token: Forever plates carry no namePlateUnitToken.
-        for i = 1, 40 do Update("nameplate" .. i) end
+        for i = 1, 40 do addon.EventBus.Call(Update, "nameplate" .. i) end
     end
 end
 

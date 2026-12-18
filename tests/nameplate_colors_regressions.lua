@@ -3,7 +3,7 @@ local handlers = {}
 local function Fire(event, ...)
     for _, fn in ipairs(handlers[event] or {}) do fn(event, ...) end
 end
-local addon = {EventBus={Register=function(event, fn)
+local addon = {EventBus={ Call = function(fn, ...) fn(...); return true end, Register=function(event, fn)
     handlers[event] = handlers[event] or {}
     table.insert(handlers[event], fn)
 end}, ConfigHelpers={}}

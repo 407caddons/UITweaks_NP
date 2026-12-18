@@ -336,7 +336,7 @@ local WHITE = { 1, 1, 1 }
 local onColor, offColor
 local function Paint(tex, cast, on, off, hideWhenOff)
     local useOn
-    if cast ~= nil and not Public(cast) then
+    if not Public(cast) then
         if tex.SetVertexColorFromBoolean and CreateColor then
             -- Colour objects are reused: the call reads them immediately.
             onColor = onColor or CreateColor(0, 0, 0, 1)
@@ -400,13 +400,13 @@ end
 local RenderGlow
 -- Clears a cast that ended without a stop event (e.g. kicked).
 local function WatchCast(self, elapsed)
-    if self.cast == nil then return end
+    if not self.hasCast then return end
     self.elapsed = (self.elapsed or 0) + elapsed
     if self.elapsed < 0.2 then return end
     self.elapsed = 0
     local Cast = addon.NameplateCastTarget
     if not self.unit or not (Cast and Cast.IsCasting and Cast.IsCasting(self.unit)) then
-        self.cast = nil
+        self.cast, self.hasCast = nil, false
         RenderGlow(self.plate)
     end
 end
@@ -418,7 +418,6 @@ local function GetGlow(plate)
     g.plate = plate
     g.art = g:CreateTexture(nil, "OVERLAY")
     g.art:Hide()
-    g:SetScript("OnUpdate", WatchCast)
     g:Hide()
     glows[plate] = g
     return g
@@ -428,8 +427,10 @@ end
 RenderGlow = function(plate)
     local g = glows[plate]
     if not g then return false end
+    g:SetScript("OnUpdate", g.hasCast and WatchCast or nil)
     local quest, cast = g.quest, g.cast
-    local active = quest or cast ~= nil
+    -- g.cast may be a secret boolean: only the plain g.hasCast is ever tested.
+    local active = quest or g.hasCast
     local bar = AnchorsOf(plate)
     local sel, healthBar, atlas, w, h = SelectionArt(bar)
     local target = active and sel ~= nil and IsTarget(g.unit)
@@ -488,16 +489,21 @@ end
 function Marks.SetCastTarget(unit, targeted)
     local plate = PlateFor(unit)
     if not plate then return false end
-    if Public(targeted) and targeted ~= true then targeted = nil end
-    local g = glows[plate] or (targeted ~= nil and GetGlow(plate))
+    -- hasCast: a cast is being tracked (true or secret); a public false means none.
+    local hasCast = true
+    if Public(targeted) then
+        if targeted ~= true then targeted = nil end
+        hasCast = targeted ~= nil
+    end
+    local g = glows[plate] or (hasCast and GetGlow(plate))
     if not g then return SelectionArt((AnchorsOf(plate))) ~= nil end
-    g.unit, g.cast = unit, targeted
+    g.unit, g.cast, g.hasCast = unit, targeted, hasCast
     return RenderGlow(plate)
 end
 function Marks.ClearCastTargets()
     for plate, g in pairs(glows) do
-        if g.cast ~= nil then
-            g.cast = nil
+        if g.hasCast then
+            g.cast, g.hasCast = nil, false
             RenderGlow(plate)
         end
     end
@@ -569,20 +575,71 @@ local function Update(unit)
     end
 end
 
+-- Every nameplate token, built once. Forever plates carry no namePlateUnitToken, so
+-- plates are reached by token.
+local TOKENS = {}
+for i = 1, 40 do TOKENS[i] = "nameplate" .. i end
+
 local function UpdateAll()
-    if not C_NamePlate or not C_NamePlate.GetNamePlates then return end
-    local done = {}
-    for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
-        local unit = plate.namePlateUnitToken
-        if Public(unit) and type(unit) == "string" then
-            done[unit] = true
-            Update(unit)
+    if not C_NamePlate or not C_NamePlate.GetNamePlateForUnit then return end
+    for i = 1, #TOKENS do addon.EventBus.Call(Update, TOKENS[i]) end
+end
+
+-- Plates added in a burst (zoning in, a big pull) each read a tooltip. A few per frame
+-- run at once; the rest wait in a queue and finish over the next frames.
+local ADD_BUDGET = 8
+local retries = {}
+local Enqueue
+local queue, queued, qHead, qTail, usedThisFrame = {}, {}, 1, 0, 0
+local queueFrame = CreateFrame("Frame")
+queueFrame:Hide()
+queueFrame:SetScript("OnUpdate", function(self)
+    usedThisFrame = 0
+    local failed
+    while qHead <= qTail and usedThisFrame < ADD_BUDGET do
+        local unit = queue[qHead]
+        queue[qHead] = nil
+        qHead = qHead + 1
+        queued[unit] = nil
+        usedThisFrame = usedThisFrame + 1
+        if addon.EventBus.Call(Update, unit) then
+            retries[unit] = nil
+        elseif (retries[unit] or 0) < 2 then
+            retries[unit] = (retries[unit] or 0) + 1
+            failed = failed or {}
+            failed[#failed + 1] = unit -- re-queued after the loop, so the retry is a later frame
+        else
+            retries[unit] = nil
         end
     end
-    -- Forever plates carry no namePlateUnitToken: reach them by unit token.
-    for i = 1, 40 do
-        local unit = "nameplate" .. i
-        if not done[unit] then Update(unit) end
+    if qHead > qTail then
+        qHead, qTail = 1, 0
+        self:Hide()
+    end
+    if failed then
+        for i = 1, #failed do Enqueue(failed[i]) end
+    end
+end)
+Enqueue = function(unit)
+    if queued[unit] then return end
+    queued[unit] = true
+    qTail = qTail + 1
+    queue[qTail] = unit
+    queueFrame:Show()
+end
+local function UpdateSoon(unit)
+    if qHead <= qTail or usedThisFrame >= ADD_BUDGET then
+        Enqueue(unit)
+    else
+        usedThisFrame = usedThisFrame + 1
+        queueFrame:Show() -- its next frame resets the count
+        if not addon.EventBus.Call(Update, unit) then Enqueue(unit) end
+    end
+end
+local function EnqueueAll()
+    if not C_NamePlate or not C_NamePlate.GetNamePlateForUnit then return end
+    for i = 1, #TOKENS do
+        if C_NamePlate.GetNamePlateForUnit(TOKENS[i]) then Enqueue(TOKENS[i]) end
     end
 end
 
@@ -596,7 +653,9 @@ refreshFrame:SetScript("OnUpdate", function(self, elapsed)
     if self.wait > 0 then return end
     self.pending = false
     self:Hide()
-    UpdateAll()
+    -- The objective list is rebuilt once, here, not on every event of the burst.
+    objectives = nil
+    EnqueueAll()
 end)
 local function QueueRefresh()
     if not refreshFrame.pending then
@@ -614,22 +673,48 @@ reapplyFrame:Hide()
 reapplyFrame:SetScript("OnUpdate", function(self)
     self:Hide()
     for plate, g in pairs(glows) do
-        if g.quest or g.cast ~= nil or g.tinted or g.tintedBadge then RenderGlow(plate) end
+        if g.quest or g.hasCast or g.tinted or g.tintedBadge then RenderGlow(plate) end
     end
 end)
 addon.EventBus.Register("PLAYER_TARGET_CHANGED", function() reapplyFrame:Show() end, "NameplateQuestMarks")
 
 local function OnQuestLogChanged()
-    objectives = nil
     QueueRefresh()
 end
 
-local function OnPlateAdded(_, unit) Update(unit) end
-
+local owned = {}
+-- keepCast: the cast outline belongs to NameplateCastTarget, which resets it itself when a
+-- plate is added; clearing it here would depend on which module's listener runs first.
+local function ClearPlate(plate, keepCast)
+    if markers[plate] then markers[plate]:Hide() end
+    local g = glows[plate]
+    if g then
+        g.quest = false
+        if not keepCast then
+            g.cast, g.hasCast = nil, false
+            g.unit = nil
+        end
+        RenderGlow(plate)
+    end
+end
+Marks.ClearPlate = function(plate)
+    if plate then ClearPlate(plate) end
+end
+local function OnPlateAdded(_, unit)
+    local plate = PlateFor(unit)
+    if not plate then return end
+    for token, previous in pairs(owned) do
+        if previous == plate then owned[token] = nil end
+    end
+    ClearPlate(plate, true)
+    owned[unit] = plate
+    UpdateSoon(unit)
+end
 local function OnPlateRemoved(_, unit)
     if not Public(unit) or type(unit) ~= "string" then return end
-    local plate = C_NamePlate.GetNamePlateForUnit(unit)
-    if plate and markers[plate] then HideMarker(markers[plate]) end
+    local plate = owned[unit] or C_NamePlate.GetNamePlateForUnit(unit)
+    owned[unit], retries[unit] = nil, nil
+    if plate then ClearPlate(plate) end
 end
 
 local registered = false
@@ -750,6 +835,11 @@ function Marks.DebugTarget()
     -- Positions can be secret or unresolved; anchors and sizes are listed either way.
     local bl, br, bt, bb = Rect(bar, scale)
     local pw, ph = GetPhysicalScreenSize()
+    local Colors = addon.NameplateColors
+    if Colors and Colors.HookStatus then
+        local hooked, fired = Colors.HookStatus()
+        Add("threat colour hook installed", tostring(hooked), "ran for a plate", tostring(fired))
+    end
     Add("client", tostring(addon.Client and addon.Client.flavor), "build", S((select(4, GetBuildInfo()))))
     Add("screen", S(pw), "x", S(ph), "uiScale", S(UIParent:GetEffectiveScale()), "barScale", S(scale),
         "pixel", S(768 / ph / scale))
@@ -818,7 +908,7 @@ function Marks.DebugTarget()
         local g = glows[plate]
         if g then
             Region(g.art, 1)
-            Add("  glow quest", S(g.quest), "cast", g.cast == nil and "none" or S(g.cast), "shown", S(g:IsShown()),
+            Add("  glow quest", S(g.quest), "cast", g.hasCast and S(g.cast) or "none", "shown", S(g:IsShown()),
                 "tintedBlizzard", S(g.tinted ~= nil), "scale", S(g:GetEffectiveScale()))
         else
             Add("  no glow on this plate")

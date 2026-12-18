@@ -35,6 +35,8 @@ local DEFAULTS = {
         hideInInstances = false,
     },
     -- NameplateCastTarget.lua: outline enemies casting at you
+    -- SoundAlerts.lua: which sound plays for each event (none, threat, inc or kick)
+    sounds = { cast = "inc", kick = "kick", threat = "threat" },
     castTarget = { enabled = true, color = { r = 1, g = 0.15, b = 0.15, a = 1 }, thickness = 3 },
 }
 addon.DEFAULTS = DEFAULTS
@@ -46,29 +48,41 @@ local function Copy(value)
     return out
 end
 
--- Fills missing keys. A table with an "r" field is a colour (a leaf): kept whole.
+-- Repair malformed saved values before any module reads them.
 local function ApplyDefaults(db, defaults)
     for key, value in pairs(defaults) do
-        if type(value) == "table" and not value.r then
+        if type(value) == "table" then
             if type(db[key]) ~= "table" then db[key] = {} end
             ApplyDefaults(db[key], value)
-        elseif db[key] == nil then
-            db[key] = Copy(value)
+        elseif type(db[key]) ~= type(value) then
+            db[key] = value
+        elseif type(value) == "number" then
+            local n = db[key]
+            if n ~= n or n == math.huge or n == -math.huge then n = value end
+            if key == "size" then n = math.max(12, math.min(40, n))
+            elseif key == "thickness" then n = math.max(1, math.min(10, n))
+            else n = math.max(0, math.min(1, n)) end
+            db[key] = n
         end
+    end
+    if defaults.anchor and db.anchor ~= "RIGHT" and db.anchor ~= "LEFT" and db.anchor ~= "TOP" then
+        db.anchor = defaults.anchor
     end
 end
 
 -- Puts every setting back to its default and re-applies it live.
 function addon.ResetDefaults()
+    local minimap = LunaNameplatesDB.minimap -- button position is not a setting to reset
     wipe(LunaNameplatesDB)
+    LunaNameplatesDB.minimap = minimap
     ApplyDefaults(LunaNameplatesDB, DEFAULTS)
     addon.ApplyAll()
 end
 
 function addon.ApplyAll()
-    if addon.NameplateColors then addon.NameplateColors.Refresh() end
-    if addon.NameplateQuestMarks then addon.NameplateQuestMarks.UpdateSettings() end
-    if addon.NameplateCastTarget then addon.NameplateCastTarget.UpdateSettings() end
+    if addon.NameplateColors then addon.EventBus.Call(addon.NameplateColors.Refresh) end
+    if addon.NameplateQuestMarks then addon.EventBus.Call(addon.NameplateQuestMarks.UpdateSettings) end
+    if addon.NameplateCastTarget then addon.EventBus.Call(addon.NameplateCastTarget.UpdateSettings) end
 end
 
 local frame = CreateFrame("Frame")
@@ -76,7 +90,7 @@ frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(self, _, name)
     if name ~= addonName then return end
     self:UnregisterEvent("ADDON_LOADED")
-    if LunaNameplatesDB == nil then
+    if type(LunaNameplatesDB) ~= "table" then
         LunaNameplatesDB = {}
         -- First run: take over the settings Luna's UI Tweaks used to keep (its saved
         -- variables are already loaded when it is installed, it is an optional dependency).

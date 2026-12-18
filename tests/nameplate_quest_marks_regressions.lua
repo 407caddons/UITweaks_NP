@@ -60,7 +60,7 @@ function UnitIsPlayer(unit) return unit == "nameplate9" or isPlayer end
 function IsInInstance() return inInstance, inInstance and "party" or "none" end
 
 local handlers = {}
-local addon = { Font = function(n) return "GameFont" .. n end, EventBus = {
+local addon = { Font = function(n) return "GameFont" .. n end, EventBus = { Call = function(fn, ...) fn(...); return true end,
     Register = function(event, fn) handlers[event] = fn end,
     Unregister = function(event) handlers[event] = nil end,
     RegisterUnitEvent = function(event, _, fn) handlers[event] = fn end,

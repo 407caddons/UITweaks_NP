@@ -8,11 +8,29 @@ if addon.disabled then return end
 local MINT = { .35, .9, .76 }
 local instances = 0
 
+-- Returns a function that runs fn once, `delay` seconds after its last call. Colour
+-- pickers and sliders change many times a second while dragged; each apply rescans plates.
+local function Debounced(fn, delay)
+    local frame, wait = CreateFrame("Frame"), 0
+    frame:Hide()
+    frame:SetScript("OnUpdate", function(self, elapsed)
+        wait = wait - (elapsed or 0)
+        if wait > 0 then return end
+        self:Hide()
+        fn()
+    end)
+    return function()
+        wait = delay
+        frame:Show()
+    end
+end
+
 local function BuildPage(panel, opts)
     opts = opts or {}
     instances = instances + 1
     local id = instances
     local Colors, Marks, Cast = addon.NameplateColors, addon.NameplateQuestMarks, addon.NameplateCastTarget
+    local RefreshColorsSoon = Debounced(function() Colors.Refresh() end, 0.15)
     local db = LunaNameplatesDB
     local refreshers = {}
     -- Reset Defaults replaces the sub-tables, so they are looked up on every access.
@@ -117,7 +135,7 @@ local function BuildPage(panel, opts)
 
     -- Threat colours ------------------------------------------------------------
     Header("Threat Colours", -50)
-    Check("Colour Blizzard enemy nameplates by tank threat", 20, -75,
+    Check("Colour enemy nameplates by tank threat", 20, -75,
         function() return db.enabled end,
         function(value) db.enabled = value; Colors.Refresh() end)
     local entries = {
@@ -135,13 +153,14 @@ local function BuildPage(panel, opts)
             return c.r or 1, c.g or 1, c.b or 1
         end, function(r, g, b)
             db[key] = { r = r, g = g, b = b }
-            Colors.Refresh()
+            RefreshColorsSoon()
         end)
     end
 
     -- Casts at you (right column) -------------------------------------------------
     local cast = Section("castTarget")
     local function ApplyCast() Cast.UpdateSettings() end
+    local ApplyCastSoon = Debounced(ApplyCast, 0.15)
     local castHeading = Text("Casts targeting you", "Normal", 360, -80)
     castHeading:SetTextColor(unpack(MINT))
     Check("Outline enemies casting at you", 356, -100,
@@ -152,47 +171,79 @@ local function BuildPage(panel, opts)
         return c.r, c.g, c.b
     end, function(r, g, b)
         cast.color = { r = r, g = g, b = b, a = 1 }
-        ApplyCast()
+        ApplyCastSoon()
     end)
     Note("Only casts aimed at you (not area or ground casts). Shares the quest outline's box and overrides its colour while the cast lasts.", -162, 362, 260)
 
     Note("Uses Blizzard's existing nameplates. Tank roles come from the group role assignment. If you pull threat "
         .. "as DPS or healer (or solo as a non-tank), the not-a-tank colour applies. When threat information is "
-        .. "restricted or unavailable, Blizzard's normal colours are used.", -248)
+        .. "restricted or unavailable, Blizzard's normal colours are used.", -258, 20, 320)
+
+    -- Sounds: each event picks one of the bundled sounds (a button that cycles; Blizzard's
+    -- dropdown template is avoided).
+    local soundHeading = Text("Sounds", "Normal", 360, -208)
+    soundHeading:SetTextColor(unpack(MINT))
+    local soundRows = {
+        { "cast", "Cast at you", "Plays when an enemy starts a cast aimed at you. Needs the game to report the target; some content hides it." },
+        { "kick", "Kickable cast", "Plays when your target starts a cast you can interrupt." },
+        { "threat", "Threat change", "Plays when you pull threat as a non-tank, or lose it as a tank." },
+    }
+    for i, row in ipairs(soundRows) do
+        local event, y = row[1], -228 - (i - 1) * 24
+        Text(row[2] .. ":", "Normal", 362, y - 4, 125)
+        local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        button:SetSize(90, 22)
+        button:SetPoint("TOPLEFT", 492, y)
+        local function Show() button:SetText(addon.Sound.LABELS[db.sounds and db.sounds[event]] or "None") end
+        button:SetScript("OnClick", function()
+            if type(db.sounds) ~= "table" then db.sounds = {} end
+            db.sounds[event] = addon.Sound.Next(db.sounds[event])
+            Show()
+            addon.Sound.Preview(db.sounds[event])
+        end)
+        button:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(row[3], 1, 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        refreshers[#refreshers + 1] = Show
+    end
 
     -- Quest marks ---------------------------------------------------------------
     local marks = Section("questMarks")
     local function Apply() Marks.UpdateSettings() end
-    Header("Quest Marks", -295)
+    local ApplySoon = Debounced(Apply, 0.15)
+    Header("Quest Marks", -335)
     Note("A kill or loot icon and objective progress (e.g. 3/8) beside nameplates of units your active quests need. "
-        .. "Inside dungeons and raids quest details are hidden from addons, so only a yes/no mark is shown there.", -320)
-    Check("Show quest marks on nameplates", 20, -355,
+        .. "Inside dungeons and raids quest details are hidden from addons, so only a yes/no mark is shown there.", -360)
+    Check("Show quest marks on nameplates", 20, -395,
         function() return marks.enabled end,
         function(value) marks.enabled = value; Apply() end)
-    Check("Show kill/loot icon", 20, -378,
+    Check("Show kill/loot icon", 20, -418,
         function() return marks.icon ~= false end,
         function(value) marks.icon = value; Apply() end)
-    Check("Show objective progress beside the icon", 20, -401,
+    Check("Show objective progress beside the icon", 20, -441,
         function() return marks.progress end,
         function(value) marks.progress = value; Apply() end)
-    Check("Outline quest mobs' health bars (bar colour still shows threat)", 20, -424,
+    Check("Outline quest mobs' health bars (bar colour still shows threat)", 20, -464,
         function() return marks.border ~= false end,
         function(value) marks.border = value; Apply() end)
-    ColorPicker("Quest outline colour", 20, -450, function()
+    ColorPicker("Quest outline colour", 20, -490, function()
         local c = marks.borderColor or { r = 1, g = 0.82, b = 0 }
         return c.r, c.g, c.b
     end, function(r, g, b)
         marks.borderColor = { r = r, g = g, b = b, a = 1 }
-        Apply()
+        ApplySoon()
     end)
-    Check("Hide quest marks inside instances", 20, -478,
+    Check("Hide quest marks inside instances", 20, -518,
         function() return marks.hideInInstances end,
         function(value) marks.hideInInstances = value; Apply() end)
 
-    Text("Icon size:", "Normal", 20, -518)
+    Text("Icon size:", "Normal", 20, -558)
     local sliderName = "LunaNameplatesQuestMarkSize" .. id
     local slider = CreateFrame("Slider", sliderName, panel, "OptionsSliderTemplate")
-    slider:SetPoint("TOPLEFT", 110, -518)
+    slider:SetPoint("TOPLEFT", 110, -558)
     slider:SetWidth(180)
     slider:SetMinMaxValues(12, 40)
     slider:SetValueStep(1)
@@ -200,20 +251,24 @@ local function BuildPage(panel, opts)
     _G[sliderName .. "Low"]:SetText("12")
     _G[sliderName .. "High"]:SetText("40")
     local function SizeText(value) _G[sliderName .. "Text"]:SetText(string.format("%d px", value)) end
+    local refreshingSlider = false
     slider:SetScript("OnValueChanged", function(_, value)
         value = math.floor(value + 0.5)
-        marks.size = value
         SizeText(value)
-        Apply()
+        if refreshingSlider then return end -- showing the saved value is not a change
+        marks.size = value
+        ApplySoon()
     end)
     refreshers[#refreshers + 1] = function()
+        refreshingSlider = true
         slider:SetValue(marks.size or 20)
+        refreshingSlider = false
         SizeText(marks.size or 20)
     end
 
     -- Position: three check buttons used as a radio group. (Blizzard's dropdown menu
     -- template is a well-known taint source, so none is used.)
-    Text("Position:", "Normal", 20, -560)
+    Text("Position:", "Normal", 20, -600)
     local positions = { { "RIGHT", "Right of health bar" }, { "LEFT", "Left of health bar" }, { "TOP", "Above health bar" } }
     local radios = {}
     local function ShowPosition()
@@ -221,7 +276,7 @@ local function BuildPage(panel, opts)
         for _, radio in ipairs(radios) do radio.check:SetChecked(radio.value == current) end
     end
     for i, option in ipairs(positions) do
-        local check = Check(option[2], 90 + (i - 1) * 170, -554, function() return false end, function()
+        local check = Check(option[2], 90 + (i - 1) * 170, -594, function() return false end, function()
             marks.anchor = option[1]
             ShowPosition()
             Apply()
@@ -241,7 +296,7 @@ addon.BuildPage = BuildPage
 local window
 local function Window()
     if window then return window end
-    local WIDTH, HEIGHT = 640, 640
+    local WIDTH, HEIGHT = 640, 680
     window = CreateFrame("Frame", "LunaNameplatesConfigWindow", UIParent, "BackdropTemplate")
     window:SetSize(WIDTH, HEIGHT)
     window:SetPoint("CENTER")
@@ -304,6 +359,8 @@ SlashCmdList["LUNANAMEPLATES"] = function(message)
     local command = (message or ""):lower():match("^%s*(%S+)")
     if command == "debug" then
         if addon.NameplateQuestMarks and addon.NameplateQuestMarks.DebugTarget then addon.NameplateQuestMarks.DebugTarget() end
+    elseif command == "minimap" then
+        if addon.ToggleMinimapButton then addon.ToggleMinimapButton() end
     else
         addon.ToggleWindow()
     end

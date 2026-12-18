@@ -146,6 +146,14 @@ local function Apply(frame, unit)
     if not native or native.unit ~= unit then return end
     local db = LunaNameplatesDB
     local key = db and db.enabled and Colors.State(unit)
+    -- Threat alert: you pulled threat as a non-tank, or lost it as a tank. A plate's first
+    -- state is not compared (zoning in must stay quiet).
+    local previous = native.key
+    native.key = key or nil
+    if previous and key and previous ~= key and addon.Sound
+        and (key == "selfThreat" or (previous == "selfTank" and (key == "noTank" or key == "otherTank"))) then
+        addon.Sound.Play("threat")
+    end
     local color = key and (db[key] or (key == "tapped" and TAPPED_COLOR))
     if color then
         -- Same colour as already on the bar: nothing to set (Blizzard's hook clears
@@ -162,10 +170,12 @@ local function Apply(frame, unit)
     end
 end
 
-local function AfterNativeColor(frame)
+local hookFired = false -- the hook has run for a nameplate at least once
+local function AfterNativeColor(frame, fromHook)
     if not Enabled() or not C_NamePlate then return end
     local unit = NameplateUnit(frame)
     if not unit or not frame.healthBar then return end
+    if fromHook then hookFired = true end
     -- Blizzard caches its intended colour on healthBar.r/g/b and skips
     -- SetStatusBarColor when unchanged, so after an override GetStatusBarColor
     -- would return our colour. Prefer the cache; fall back if absent.
@@ -174,6 +184,7 @@ local function AfterNativeColor(frame)
     if Public(r) and r == nil then r, g, b = bar:GetStatusBarColor() end
     local native = nativeColors[frame]
     if native then
+        if native.unit ~= unit then native.key = nil end
         native.unit, native.r, native.g, native.b = unit, r, g, b
     else
         nativeColors[frame] = {unit=unit, r=r, g=g, b=b}
@@ -185,8 +196,27 @@ end
 local function OnNativeColor(frame)
     local native = nativeColors[frame]
     if native then native.cr = nil end
-    return AfterNativeColor(frame)
+    return AfterNativeColor(frame, true)
 end
+
+-- Threat colours depend on one Blizzard function. If it is missing or never runs for a
+-- nameplate, say so once instead of silently doing nothing.
+function Colors.HookStatus() return hooked, hookFired end
+local warned = false
+local function CheckHook()
+    if warned or not Enabled() then return end
+    local plates = C_NamePlate and C_NamePlate.GetNamePlates and C_NamePlate.GetNamePlates()
+    if not hooked then
+        warned = true
+        print("|cffff8800Luna Nameplates:|r threat colours are unavailable: Blizzard's nameplate colour function was not found.")
+    elseif not hookFired and plates and #plates > 0 then
+        warned = true
+        print("|cffff8800Luna Nameplates:|r threat colours are not updating: Blizzard's nameplate colour function has not run for any plate.")
+    end
+end
+addon.EventBus.Register("PLAYER_LOGIN", function()
+    if C_Timer and C_Timer.After then C_Timer.After(15, CheckHook) end
+end, "NameplateColors")
 
 function Colors.Refresh()
     if not Enabled() then
@@ -213,7 +243,7 @@ function Colors.Refresh()
             local frame = plate.UnitFrame
             if frame then
                 local unit = NameplateUnit(frame)
-                if unit then AfterNativeColor(frame) end
+                if unit then addon.EventBus.Call(AfterNativeColor, frame) end
             end
         end
     end

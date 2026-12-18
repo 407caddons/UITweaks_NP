@@ -6,11 +6,32 @@ local Bus = {}
 addon.EventBus = Bus
 
 local listeners = {} -- [event] = array of callbacks
+
+-- Runs one listener; an error is reported through the normal error handler and the
+-- remaining listeners for the event still run.
+local reported = {}
+function Bus.ReportError(err)
+    local key = tostring(err)
+    local now = GetTime and GetTime() or 0
+    if reported[key] and now - reported[key] < 5 then return end
+    reported[key] = now
+    if geterrorhandler then
+        local ok, handler = pcall(geterrorhandler)
+        if ok and type(handler) == "function" then pcall(handler, err) end
+    end
+end
+function Bus.Call(fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok then Bus.ReportError(err) end
+    return ok
+end
+local Call = Bus.Call
+
 local frame = CreateFrame("Frame")
 frame:SetScript("OnEvent", function(_, event, ...)
     local list = listeners[event]
     if not list then return end
-    for i = 1, #list do list[i](event, ...) end
+    for i = 1, #list do Call(list[i], event, ...) end
 end)
 
 local function Without(list, callback)
@@ -49,7 +70,7 @@ function Bus.RegisterUnitEvent(event, units, callback)
                 entry = { list = {}, event = event, unit = unit, frame = f }
                 f:SetScript("OnEvent", function(_, name, ...)
                     local list = entry.list
-                    for i = 1, #list do list[i](name, ...) end
+                    for i = 1, #list do Call(list[i], name, ...) end
                 end)
                 unitEvents[key] = entry
             end

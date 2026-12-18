@@ -78,7 +78,7 @@ function UnitCanAttack() return true end
 
 local handlers = {}
 local function Bus(event, fn) handlers[event] = handlers[event] or {}; table.insert(handlers[event], fn) end
-local addon = { Font = function(n) return "GameFont" .. n end, EventBus = { Register = Bus, Unregister = function() end, RegisterUnitEvent = Bus, UnregisterUnitEvent = function() end } }
+local addon = { Font = function(n) return "GameFont" .. n end, EventBus = { Call = function(fn, ...) fn(...); return true end,  Register = Bus, Unregister = function() end, RegisterUnitEvent = Bus, UnregisterUnitEvent = function() end } }
 local function Fire(event, ...) for _, fn in ipairs(handlers[event] or {}) do fn(event, ...) end end
 LunaNameplatesDB = {
     questMarks = { enabled = true, icon = true, border = true, progress = true, size = 20, anchor = "RIGHT",

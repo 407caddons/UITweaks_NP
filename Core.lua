@@ -38,6 +38,7 @@ local DEFAULTS = {
     -- SoundAlerts.lua: which sound plays for each event (none, threat, inc or kick)
     sounds = { cast = "inc", kick = "kick", threat = "threat" },
     castTarget = { enabled = true, color = { r = 1, g = 0.15, b = 0.15, a = 1 }, thickness = 3 },
+    threatText = { enabled = false, anchor = "LEFT", fontSize = 10 }, -- NameplateThreatText.lua: your threat percentage
 }
 addon.DEFAULTS = DEFAULTS
 
@@ -61,6 +62,7 @@ local function ApplyDefaults(db, defaults)
             if n ~= n or n == math.huge or n == -math.huge then n = value end
             if key == "size" then n = math.max(12, math.min(40, n))
             elseif key == "thickness" then n = math.max(1, math.min(10, n))
+            elseif key == "fontSize" then n = math.max(8, math.min(24, n))
             else n = math.max(0, math.min(1, n)) end
             db[key] = n
         end
@@ -83,6 +85,7 @@ function addon.ApplyAll()
     if addon.NameplateColors then addon.EventBus.Call(addon.NameplateColors.Refresh) end
     if addon.NameplateQuestMarks then addon.EventBus.Call(addon.NameplateQuestMarks.UpdateSettings) end
     if addon.NameplateCastTarget then addon.EventBus.Call(addon.NameplateCastTarget.UpdateSettings) end
+    if addon.NameplateThreatText then addon.EventBus.Call(addon.NameplateThreatText.UpdateSettings) end
 end
 
 local frame = CreateFrame("Frame")

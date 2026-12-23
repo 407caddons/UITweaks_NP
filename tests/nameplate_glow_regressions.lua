@@ -89,8 +89,13 @@ assert(loadfile("NameplateQuestMarks.lua"))("test", addon)
 assert(loadfile("NameplateCastTarget.lua"))("test", addon)
 local Marks, Cast = addon.NameplateQuestMarks, addon.NameplateCastTarget
 Marks.UpdateSettings(); Cast.UpdateSettings()
-local reapply = all[2] -- [1] quest refresh frame, [2] target-change reapply frame
-local function TargetChanged() Fire("PLAYER_TARGET_CHANGED"); reapply.onOnUpdate(reapply) end
+-- Next game frame: runs the modules' active timers (parentless shown frames), as the client does.
+local function Pump()
+    for _, f in ipairs(all) do
+        if not f.parent and f.shown and f.onOnUpdate then f.onOnUpdate(f, 1) end
+    end
+end
+local function TargetChanged() Fire("PLAYER_TARGET_CHANGED"); Pump() end
 local function GlowOf(p) for _, c in ipairs(p.children) do if c.art then return c end end end
 local function Near(a, b) return math.abs(a - b) < 1e-6 end
 local PURPLE, RED = { 0.8, 0.3, 1 }, { 1, 0.15, 0.15 }

@@ -32,12 +32,14 @@ end
 -- Old Luna settings are taken over on first run.
 UIThingsDB = { nameplateColors = { enabled = false, idle = { r = .1, g = .2, b = .3 }, questMarks = { size = 30 } } }
 for _, file in ipairs({ "utils/Secret.lua", "Client.lua", "EventBus.lua", "Core.lua", "NameplateColors.lua",
-    "NameplateQuestMarks.lua", "NameplateCastTarget.lua", "Config.lua" }) do Load(file) end
+    "NameplateQuestMarks.lua", "NameplateCastTarget.lua", "NameplateThreatText.lua", "Config.lua" }) do Load(file) end
 assert(not addon.disabled and addon.Client.isForever and addon.Client.flavor == "forever")
 assert(addon.Font("Normal") == "GameFontNormal", "falls back to Blizzard fonts without Luna")
 Fire("ADDON_LOADED", "LunaUITweaks_Nameplates")
 assert(LunaNameplatesDB.enabled == false and LunaNameplatesDB.idle.g == .2 and LunaNameplatesDB.questMarks.size == 30)
 assert(LunaNameplatesDB.questMarks.anchor == "RIGHT" and LunaNameplatesDB.castTarget.thickness == 3, "defaults fill the gaps")
+assert(LunaNameplatesDB.threatText.enabled == false, "threat percentage is opt-in")
+assert(LunaNameplatesDB.threatText.anchor == "LEFT" and LunaNameplatesDB.threatText.fontSize == 10, "font size is not clamped to 0-1")
 assert(LunaNameplatesDB ~= UIThingsDB.nameplateColors and LunaNameplatesDB.idle ~= UIThingsDB.nameplateColors.idle, "copied, not shared")
 addon.ResetDefaults()
 assert(LunaNameplatesDB.enabled == true and LunaNameplatesDB.idle.r == 0.65)

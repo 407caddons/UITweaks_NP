@@ -25,11 +25,26 @@ local function Debounced(fn, delay)
     end
 end
 
-local function BuildPage(panel, opts)
+-- The page is taller than both hosts, so it scrolls. Returns the frame to build on.
+local PAGE_HEIGHT = 805
+local function ScrollContent(host)
+    local scroll = CreateFrame("ScrollFrame", nil, host, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT")
+    scroll:SetPoint("BOTTOMRIGHT", -28, 0)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(624, PAGE_HEIGHT)
+    scroll:SetScrollChild(content)
+    scroll:SetScript("OnSizeChanged", function(_, width) content:SetWidth(math.max(1, width)) end)
+    return content
+end
+
+local function BuildPage(host, opts)
     opts = opts or {}
+    local panel = ScrollContent(host)
     instances = instances + 1
     local id = instances
     local Colors, Marks, Cast = addon.NameplateColors, addon.NameplateQuestMarks, addon.NameplateCastTarget
+    local ThreatText = addon.NameplateThreatText
     local RefreshColorsSoon = Debounced(function() Colors.Refresh() end, 0.15)
     local db = LunaNameplatesDB
     local refreshers = {}
@@ -108,6 +123,59 @@ local function BuildPage(panel, opts)
             end
         end)
         return button
+    end
+    -- A slider over whole numbers, shown as "N px".
+    local function SizeSlider(label, name, y, low, high, get, set)
+        Text(label, "Normal", 20, y)
+        name = name .. id
+        local slider = CreateFrame("Slider", name, panel, "OptionsSliderTemplate")
+        slider:SetPoint("TOPLEFT", 110, y)
+        slider:SetWidth(180)
+        slider:SetMinMaxValues(low, high)
+        slider:SetValueStep(1)
+        slider:SetObeyStepOnDrag(true)
+        _G[name .. "Low"]:SetText(tostring(low))
+        _G[name .. "High"]:SetText(tostring(high))
+        local function SizeText(value) _G[name .. "Text"]:SetText(string.format("%d px", value)) end
+        local refreshing = false
+        slider:SetScript("OnValueChanged", function(_, value)
+            value = math.floor(value + 0.5)
+            SizeText(value)
+            if refreshing then return end -- showing the saved value is not a change
+            set(value)
+        end)
+        refreshers[#refreshers + 1] = function()
+            refreshing = true
+            slider:SetValue(get())
+            refreshing = false
+            SizeText(get())
+        end
+    end
+    -- Position: three check buttons used as a radio group. (Blizzard's dropdown menu
+    -- template is a well-known taint source, so none is used.) taken(), when given, returns
+    -- a position that cannot be chosen. Returns a function that shows the current state.
+    local function PositionRadios(y, get, set, taken)
+        Text("Position:", "Normal", 20, y)
+        local positions = { { "RIGHT", "Right of health bar" }, { "LEFT", "Left of health bar" }, { "TOP", "Above health bar" } }
+        local radios = {}
+        local function Show()
+            local current, blocked = get(), taken and taken()
+            for _, radio in ipairs(radios) do
+                radio.check:SetChecked(radio.value == current)
+                radio.check:SetEnabled(radio.value ~= blocked)
+                radio.check:SetAlpha(radio.value == blocked and .4 or 1)
+            end
+        end
+        for i, option in ipairs(positions) do
+            local check = Check(option[2], 90 + (i - 1) * 170, y + 6, function() return false end, function()
+                set(option[1])
+                Show()
+            end)
+            check.Text:SetWidth(130)
+            radios[i] = { check = check, value = option[1] }
+        end
+        refreshers[#refreshers + 1] = Show
+        return Show
     end
 
     if not opts.hideTitle then Text("Nameplates", "NormalHuge", 16, -16) end
@@ -212,7 +280,13 @@ local function BuildPage(panel, opts)
 
     -- Quest marks ---------------------------------------------------------------
     local marks = Section("questMarks")
-    local function Apply() Marks.UpdateSettings() end
+    local ShowThreatPosition -- set by the threat percentage section
+    -- The threat percentage gives way to the quest marks' position.
+    local function Apply()
+        Marks.UpdateSettings()
+        ThreatText.UpdateSettings()
+        ShowThreatPosition()
+    end
     local ApplySoon = Debounced(Apply, 0.15)
     Header("Quest Marks", -335)
     Note("A kill or loot icon and objective progress (e.g. 3/8) beside nameplates of units your active quests need. "
@@ -240,51 +314,25 @@ local function BuildPage(panel, opts)
         function() return marks.hideInInstances end,
         function(value) marks.hideInInstances = value; Apply() end)
 
-    Text("Icon size:", "Normal", 20, -558)
-    local sliderName = "LunaNameplatesQuestMarkSize" .. id
-    local slider = CreateFrame("Slider", sliderName, panel, "OptionsSliderTemplate")
-    slider:SetPoint("TOPLEFT", 110, -558)
-    slider:SetWidth(180)
-    slider:SetMinMaxValues(12, 40)
-    slider:SetValueStep(1)
-    slider:SetObeyStepOnDrag(true)
-    _G[sliderName .. "Low"]:SetText("12")
-    _G[sliderName .. "High"]:SetText("40")
-    local function SizeText(value) _G[sliderName .. "Text"]:SetText(string.format("%d px", value)) end
-    local refreshingSlider = false
-    slider:SetScript("OnValueChanged", function(_, value)
-        value = math.floor(value + 0.5)
-        SizeText(value)
-        if refreshingSlider then return end -- showing the saved value is not a change
-        marks.size = value
-        ApplySoon()
-    end)
-    refreshers[#refreshers + 1] = function()
-        refreshingSlider = true
-        slider:SetValue(marks.size or 20)
-        refreshingSlider = false
-        SizeText(marks.size or 20)
-    end
+    SizeSlider("Icon size:", "LunaNameplatesQuestMarkSize", -558, 12, 40,
+        function() return marks.size or 20 end,
+        function(value) marks.size = value; ApplySoon() end)
+    PositionRadios(-600, function() return marks.anchor or "RIGHT" end,
+        function(value) marks.anchor = value; Apply() end)
 
-    -- Position: three check buttons used as a radio group. (Blizzard's dropdown menu
-    -- template is a well-known taint source, so none is used.)
-    Text("Position:", "Normal", 20, -600)
-    local positions = { { "RIGHT", "Right of health bar" }, { "LEFT", "Left of health bar" }, { "TOP", "Above health bar" } }
-    local radios = {}
-    local function ShowPosition()
-        local current = marks.anchor or "RIGHT"
-        for _, radio in ipairs(radios) do radio.check:SetChecked(radio.value == current) end
-    end
-    for i, option in ipairs(positions) do
-        local check = Check(option[2], 90 + (i - 1) * 170, -594, function() return false end, function()
-            marks.anchor = option[1]
-            ShowPosition()
-            Apply()
-        end)
-        check.Text:SetWidth(130)
-        radios[i] = { check = check, value = option[1] }
-    end
-    refreshers[#refreshers + 1] = ShowPosition
+    -- Threat percentage ---------------------------------------------------------
+    local threat = Section("threatText")
+    local ApplyThreatSoon = Debounced(function() ThreatText.UpdateSettings() end, 0.15)
+    Header("Threat Percentage", -640)
+    Note("Your threat on each enemy; 100% has or pulls aggro. The position used by quest marks cannot be chosen.", -665)
+    Check("Show your threat percentage on nameplates", 20, -690,
+        function() return threat.enabled end,
+        function(value) threat.enabled = value; ThreatText.UpdateSettings() end)
+    SizeSlider("Font size:", "LunaNameplatesThreatFontSize", -730, 8, 24,
+        function() return threat.fontSize or 10 end,
+        function(value) threat.fontSize = value; ApplyThreatSoon() end)
+    ShowThreatPosition = PositionRadios(-772, ThreatText.Anchor,
+        function(value) threat.anchor = value; ThreatText.UpdateSettings() end, ThreatText.TakenAnchor)
 
     for _, refresh in ipairs(refreshers) do refresh() end
     -- Show current values whenever the page is opened (Reset in another host changes them).
@@ -296,7 +344,7 @@ addon.BuildPage = BuildPage
 local window
 local function Window()
     if window then return window end
-    local WIDTH, HEIGHT = 640, 680
+    local WIDTH, HEIGHT = 676, 680
     window = CreateFrame("Frame", "LunaNameplatesConfigWindow", UIParent, "BackdropTemplate")
     window:SetSize(WIDTH, HEIGHT)
     window:SetPoint("CENTER")

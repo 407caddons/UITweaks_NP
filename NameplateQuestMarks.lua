@@ -152,6 +152,7 @@ local function AnchorsOf(plate)
     end
     return bar, badge
 end
+Marks.AnchorsOf = AnchorsOf -- shared with NameplateThreatText
 
 -- Quest-mob outline: Luna's own textures drawn over the health bar's border.
 -- Non-quest plates keep Blizzard's default and the bar fill keeps its threat
@@ -302,6 +303,7 @@ local function PlateFor(unit)
     if not Public(forbidden) or forbidden then return end
     return plate
 end
+Marks.PlateFor = PlateFor -- shared with NameplateThreatText
 
 -- ============================================================
 -- Plate glow: one box per plate, shared by quest marks and NameplateCastTarget.

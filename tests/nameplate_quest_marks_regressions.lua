@@ -27,11 +27,20 @@ local function Region()
     return r
 end
 local byParent = {} -- the module keeps markers private; find them by parent plate
+local timers = {} -- the module's parentless frames: delayed refresh and update queue
 function CreateFrame(_, _, parent)
     created = created + 1
     local f = Region(); f.parent = parent
-    if parent then byParent[parent] = f end
+    if parent then byParent[parent] = f else timers[#timers + 1] = f end
     return f
+end
+-- Next game frames: a delayed refresh fills the queue, the queue then empties and goes idle.
+local function Pump()
+    for _ = 1, 3 do
+        for _, f in ipairs(timers) do
+            if f.shown and f.onUpdate then f.onUpdate(f, 1) end
+        end
+    end
 end
 
 local plates, units = {}, {}
@@ -73,7 +82,8 @@ local marks = addon.NameplateQuestMarks
 marks.UpdateSettings()
 assert(handlers.NAME_PLATE_UNIT_ADDED and handlers.UNIT_QUEST_LOG_CHANGED, "events registered when enabled")
 
-local function Add(unit) handlers.NAME_PLATE_UNIT_ADDED("NAME_PLATE_UNIT_ADDED", unit) end
+-- Earlier work finishes first, so each plate starts with a fresh per-frame budget.
+local function Add(unit) Pump(); handlers.NAME_PLATE_UNIT_ADDED("NAME_PLATE_UNIT_ADDED", unit) end
 local baseline = created
 
 -- Readable kill objective: kill icon and progress.
